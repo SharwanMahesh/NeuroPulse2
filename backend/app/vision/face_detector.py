@@ -1,6 +1,7 @@
 """
-NeuroPulse Face Detector - Phase 1
+NeuroPulse Face Detector - Phase 1 & 2
 Real-time webcam face landmark detection using MediaPipe Tasks API.
+Integrated with feature extraction.
 
 Usage:
     python -m app.vision.face_detector
@@ -21,6 +22,8 @@ import numpy as np
 import mediapipe as mp
 from mediapipe.tasks import python as mp_tasks
 from mediapipe.tasks.python import vision as mp_vision
+
+from app.features.extractor import FeatureExtractor
 
 
 # Model configuration
@@ -66,6 +69,7 @@ class FaceDetector:
         self._cap: Optional[cv2.VideoCapture] = None
         self._landmarker: Optional[mp_vision.FaceLandmarker] = None
         self._fps_counter = FPSCounter()
+        self._feature_extractor = FeatureExtractor()
         self._running = False
 
     def _ensure_model(self) -> bool:
@@ -231,6 +235,8 @@ class FaceDetector:
                 landmarks = self.detect_landmarks(frame)
                 if landmarks:
                     frame = self.draw_landmarks(frame, landmarks)
+                    # Extract features (prints once per second)
+                    self._feature_extractor.update(landmarks, time.time())
 
                 # Update and draw FPS
                 fps = self._fps_counter.tick()
