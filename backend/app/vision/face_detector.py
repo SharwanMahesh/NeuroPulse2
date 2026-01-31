@@ -1,7 +1,7 @@
 """
-NeuroPulse Face Detector - Phase 1, 2 & 3
+NeuroPulse Face Detector - Phase 1, 2, 3 & 4A
 Real-time webcam face landmark detection using MediaPipe Tasks API.
-Integrated with feature extraction and baseline calibration.
+Integrated with feature extraction, baseline calibration, and cognitive state classification.
 
 Usage:
     python -m app.vision.face_detector
@@ -25,6 +25,8 @@ from mediapipe.tasks.python import vision as mp_vision
 
 from app.features.extractor import FeatureExtractor
 from app.baseline.calibrator import BaselineCalibrator
+from app.classifier.rules import RuleBasedClassifier
+from app.classifier.state_machine import StateMachine
 
 
 # Model configuration
@@ -72,7 +74,18 @@ class FaceDetector:
         self._fps_counter = FPSCounter()
         self._feature_extractor = FeatureExtractor()
         self._baseline_calibrator = BaselineCalibrator(calibration_duration=calibration_duration)
+        self._classifier = RuleBasedClassifier()
+        self._state_machine = StateMachine(initial_state="NORMAL", confirmation_frames=5)
         self._running = False
+        
+        # Set up state change callback
+        self._state_machine.set_on_state_change(self._on_state_change)
+    
+    def _on_state_change(self, old_state: str, new_state: str) -> None:
+        """Callback for state changes."""
+        print(f"\n{'='*50}")
+        print(f"STATE CHANGE: {old_state} -> {new_state}")
+        print(f"{'='*50}\n")
 
     def _ensure_model(self) -> bool:
         """Download model if not present. Returns True if model is available."""
@@ -198,6 +211,35 @@ class FaceDetector:
         )
         return frame
 
+    def _draw_state(self, frame: np.ndarray, state: str) -> np.ndarray:
+        """Draw cognitive state on the frame."""
+        # State colors (BGR)
+        state_colors = {
+            "FOCUSED": (0, 255, 0),      # Green
+            "NORMAL": (255, 255, 255),   # White
+            "OVERLOADED": (0, 165, 255), # Orange
+            "FATIGUED": (0, 0, 255),     # Red
+        }
+        
+        color = state_colors.get(state, (255, 255, 255))
+        
+        # Draw state text at top-right
+        h, w = frame.shape[:2]
+        text_size = cv2.getTextSize(state, cv2.FONT_HERSHEY_SIMPLEX, 0.9, 2)[0]
+        x = w - text_size[0] - 10
+        y = 35
+        
+        cv2.putText(
+            frame,
+            state,
+            (x, y),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.9,
+            color,
+            2,
+        )
+        return frame
+
     def _cleanup(self) -> None:
         """Release resources."""
         if self._cap is not None:
@@ -245,11 +287,34 @@ class FaceDetector:
                     # Extract features
                     features = self._feature_extractor.update(landmarks, time.time())
                     
-                    # Update calibration or normalize features
+                    # Update calibration or normalize and classify
                     if self._baseline_calibrator.is_calibrating():
                         self._baseline_calibrator.update(features)
                     elif self._baseline_calibrator.is_calibrated():
-                        self._baseline_calibrator.normalize(features)
+                        # Normalize features
+                        normalized = self._baseline_calibrator.normalize(features)
+                        
+                        # Classify cognitive state
+                        raw_state, explanation = self._classifier.classify(normalized)
+                        
+                        # Update state machine (handles hysteresis)
+                        confirmed_state = self._state_machine.update(raw_state)
+                        
+                        # DEBUG: Show z-scores every 2 seconds to detect drift
+                        if int(time.time()) % 2 == 0 and not hasattr(self, '_last_debug_sec'):
+                            self._last_debug_sec = 0
+                        current_sec = int(time.time())
+                        if not hasattr(self, '_last_debug_sec') or current_sec != self._last_debug_sec:
+                            if current_sec % 2 == 0:
+                                print(f"Z-SCORES | EAR:{normalized.get('ear_avg', 0):+.2f} "
+                                      f"Blink:{normalized.get('blink_rate', 0):+.2f} "
+                                      f"Gaze:{normalized.get('gaze_stability', 0):+.2f} "
+                                      f"Motion:{normalized.get('motion_energy', 0):+.2f} "
+                                      f"| Raw:{raw_state} Confirmed:{confirmed_state}")
+                            self._last_debug_sec = current_sec
+                        
+                        # Draw state on frame
+                        frame = self._draw_state(frame, confirmed_state)
 
                 # Update and draw FPS
                 fps = self._fps_counter.tick()
