@@ -1,0 +1,27 @@
+{
+  "calibration_duration": 30.015535354614258,
+  "calibration_timestamp": 1769873497.1961062,
+  "total_samples": 715,
+  "features": {
+    "ear_avg": {
+      "mean": 0.35814374297309365,
+      "std": 0.07577773379177505,
+      "sample_count": 715
+    },
+    "blink_rate": {
+      "mean": 5.474125874125874,
+      "std": 4.225177834412116,
+      "sample_count": 715
+    },
+    "gaze_stability": {
+      "mean": 0.02922316575152203,
+      "std": 0.028101206112927813,
+      "sample_count": 715
+    },
+    "motion_energy": {
+      "mean": 0.0032527828319936594,
+      "std": 0.0016963114995864777,
+      "sample_count": 715
+    }
+  }
+}

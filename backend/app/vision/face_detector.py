@@ -1,7 +1,7 @@
 """
-NeuroPulse Face Detector - Phase 1 & 2
+NeuroPulse Face Detector - Phase 1, 2 & 3
 Real-time webcam face landmark detection using MediaPipe Tasks API.
-Integrated with feature extraction.
+Integrated with feature extraction and baseline calibration.
 
 Usage:
     python -m app.vision.face_detector
@@ -24,6 +24,7 @@ from mediapipe.tasks import python as mp_tasks
 from mediapipe.tasks.python import vision as mp_vision
 
 from app.features.extractor import FeatureExtractor
+from app.baseline.calibrator import BaselineCalibrator
 
 
 # Model configuration
@@ -64,12 +65,13 @@ class FPSCounter:
 class FaceDetector:
     """Real-time face landmark detector using MediaPipe Tasks API."""
 
-    def __init__(self, camera_id: int = 0):
+    def __init__(self, camera_id: int = 0, calibration_duration: float = 60.0):
         self._camera_id = camera_id
         self._cap: Optional[cv2.VideoCapture] = None
         self._landmarker: Optional[mp_vision.FaceLandmarker] = None
         self._fps_counter = FPSCounter()
         self._feature_extractor = FeatureExtractor()
+        self._baseline_calibrator = BaselineCalibrator(calibration_duration=calibration_duration)
         self._running = False
 
     def _ensure_model(self) -> bool:
@@ -210,9 +212,10 @@ class FaceDetector:
 
     def run(self) -> None:
         """Main loop: capture, detect, draw, display."""
-        print("NeuroPulse Face Detector - Phase 1")
+        print("NeuroPulse Face Detector - Phase 1, 2 & 3")
         print("Press 'q' or ESC to exit")
-        print("-" * 40)
+        print("Press 'c' to start calibration")
+        print("-" * 50)
 
         # Initialize components
         if not self._init_landmarker():
@@ -223,6 +226,10 @@ class FaceDetector:
 
         self._running = True
         window_name = "NeuroPulse - Face Detection"
+        
+        # Start calibration if no existing baseline
+        if not self._baseline_calibrator.is_calibrated():
+            self._baseline_calibrator.start_calibration()
 
         try:
             while self._running:
@@ -235,8 +242,14 @@ class FaceDetector:
                 landmarks = self.detect_landmarks(frame)
                 if landmarks:
                     frame = self.draw_landmarks(frame, landmarks)
-                    # Extract features (prints once per second)
-                    self._feature_extractor.update(landmarks, time.time())
+                    # Extract features
+                    features = self._feature_extractor.update(landmarks, time.time())
+                    
+                    # Update calibration or normalize features
+                    if self._baseline_calibrator.is_calibrating():
+                        self._baseline_calibrator.update(features)
+                    elif self._baseline_calibrator.is_calibrated():
+                        self._baseline_calibrator.normalize(features)
 
                 # Update and draw FPS
                 fps = self._fps_counter.tick()
@@ -250,6 +263,8 @@ class FaceDetector:
                 if key == ord('q') or key == 27:  # 'q' or ESC
                     print("Exit requested by user")
                     break
+                elif key == ord('c'):  # 'c' to start calibration
+                    self._baseline_calibrator.start_calibration()
 
         except KeyboardInterrupt:
             print("\nInterrupted by user")
@@ -260,7 +275,7 @@ class FaceDetector:
 
 def main() -> None:
     """Entry point."""
-    detector = FaceDetector(camera_id=0)
+    detector = FaceDetector(camera_id=0, calibration_duration=30.0)  # 30s calibration for testing
     detector.run()
 
 
