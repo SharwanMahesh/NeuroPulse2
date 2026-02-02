@@ -438,10 +438,11 @@ class FeatureExtractor:
         # Compute motion energy
         features["motion_energy"] = self._compute_motion_energy(landmarks_2d)
         
-        # Temporary: Print features once per second for validation
-        if timestamp - self._last_print_time >= 1.0:
-            self._print_features(features)
-            self._last_print_time = timestamp
+        # Debug printing disabled for performance
+        # Uncomment below for debugging:
+        # if timestamp - self._last_print_time >= 1.0:
+        #     self._print_features(features)
+        #     self._last_print_time = timestamp
         
         return features
 

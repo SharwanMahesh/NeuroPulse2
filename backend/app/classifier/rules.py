@@ -57,13 +57,13 @@ class Thresholds:
     
     # OVERLOADED detection
     # Blink rate increases under cognitive load
-    BLINK_RATE_OVERLOAD_HIGH: float = 1.5  # 1.5 std above baseline
+    BLINK_RATE_OVERLOAD_HIGH: float = 2.0  # 2.0 std above baseline (was 1.5)
     
     # Gaze becomes unstable (high variance) under overload
-    GAZE_INSTABILITY_OVERLOAD: float = 1.5  # 1.5 std above baseline
+    GAZE_INSTABILITY_OVERLOAD: float = 2.0  # 2.0 std above baseline (was 1.5)
     
     # Motion increases with restlessness/stress
-    MOTION_OVERLOAD: float = 1.5  # 1.5 std above baseline
+    MOTION_OVERLOAD: float = 2.0  # 2.0 std above baseline (was 1.5)
     
     # FOCUSED detection
     # Gaze is very stable (low variance)
@@ -162,8 +162,8 @@ class RuleBasedClassifier:
             )
             return CognitiveState.OVERLOADED.value, explanation
         
-        # High gaze instability alone
-        if gaze > t.GAZE_INSTABILITY_OVERLOAD + 0.5:  # +0.5 for standalone threshold
+        # High gaze instability alone (requires even higher threshold)
+        if gaze > t.GAZE_INSTABILITY_OVERLOAD + 1.0:  # +1.0 for standalone (was +0.5)
             explanation = (
                 f"High gaze instability (z={gaze:.2f})"
             )

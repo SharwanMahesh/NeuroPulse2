@@ -1,27 +1,27 @@
 {
-  "calibration_duration": 30.015535354614258,
-  "calibration_timestamp": 1769873497.1961062,
-  "total_samples": 715,
+  "calibration_duration": 15.018321514129639,
+  "calibration_timestamp": 1769891637.4146762,
+  "total_samples": 225,
   "features": {
     "ear_avg": {
-      "mean": 0.35814374297309365,
-      "std": 0.07577773379177505,
-      "sample_count": 715
+      "mean": 0.3549428847302943,
+      "std": 0.10775585027757047,
+      "sample_count": 227
     },
     "blink_rate": {
-      "mean": 5.474125874125874,
-      "std": 4.225177834412116,
-      "sample_count": 715
+      "mean": 2.4234234234234235,
+      "std": 1.8407281635439696,
+      "sample_count": 222
     },
     "gaze_stability": {
-      "mean": 0.02922316575152203,
-      "std": 0.028101206112927813,
-      "sample_count": 715
+      "mean": 0.02711130442931629,
+      "std": 0.03271077697492797,
+      "sample_count": 227
     },
     "motion_energy": {
-      "mean": 0.0032527828319936594,
-      "std": 0.0016963114995864777,
-      "sample_count": 715
+      "mean": 0.0038292011667630187,
+      "std": 0.005601574760719345,
+      "sample_count": 227
     }
   }
 }

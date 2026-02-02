@@ -41,12 +41,25 @@ MIN_CALIBRATION_SAMPLES = 30
 # Features to calibrate
 CALIBRATED_FEATURES = ["ear_avg", "blink_rate", "gaze_stability", "motion_energy"]
 
+# Features that need warm-up period (rolling window features like blink_rate)
+# These features only use samples from the second half of calibration
+WARMUP_FEATURES = ["blink_rate"]
+
 # Epsilon for safe division (avoid division by zero)
 STD_EPSILON = 1e-6
 
+# Minimum standard deviation floors per feature
+# Prevents tiny std from causing z-score explosions
+# These represent reasonable minimum variability for each metric
+MIN_STD_FLOORS = {
+    "ear_avg": 0.02,          # EAR typically varies by at least 0.02
+    "blink_rate": 3.0,        # Blink rate varies by at least 3 blinks/min
+    "gaze_stability": 0.02,   # Gaze stability has natural jitter (was 0.001)
+    "motion_energy": 0.003,   # Motion needs higher floor to prevent z-score explosions (was 0.0005)
+}
+
 # Default baseline file path
 DEFAULT_BASELINE_PATH = Path(__file__).parent / "baseline_data.json"
-
 
 # =============================================================================
 # Data Classes
@@ -150,6 +163,11 @@ class BaselineCalibrator:
             name: FeatureStats() for name in CALIBRATED_FEATURES
         }
         
+        # Separate stats for warm-up features (only use second half of calibration)
+        self._warmup_feature_stats: dict[str, FeatureStats] = {
+            name: FeatureStats() for name in WARMUP_FEATURES
+        }
+        
         # Progress tracking
         self._last_progress_print_time: float = 0.0
         self._last_normalized_print_time: float = 0.0
@@ -172,6 +190,9 @@ class BaselineCalibrator:
         self._feature_stats = {
             name: FeatureStats() for name in CALIBRATED_FEATURES
         }
+        self._warmup_feature_stats = {
+            name: FeatureStats() for name in WARMUP_FEATURES
+        }
 
     def update(self, features: dict) -> None:
         """
@@ -191,6 +212,10 @@ class BaselineCalibrator:
             self.finish_calibration()
             return
         
+        # Determine if we're past the warm-up period (second half of calibration)
+        # This allows rolling-window features like blink_rate to stabilize
+        past_warmup = elapsed >= (self._calibration_duration / 2)
+        
         # Update running statistics for each feature
         for feature_name in CALIBRATED_FEATURES:
             value = features.get(feature_name, 0.0)
@@ -203,6 +228,13 @@ class BaselineCalibrator:
             stats._sum += value
             stats._sum_sq += value * value
             stats.sample_count += 1
+            
+            # For warm-up features, also collect stats in second half only
+            if past_warmup and feature_name in WARMUP_FEATURES:
+                warmup_stats = self._warmup_feature_stats[feature_name]
+                warmup_stats._sum += value
+                warmup_stats._sum_sq += value * value
+                warmup_stats.sample_count += 1
         
         # Print progress every 5 seconds
         if current_time - self._last_progress_print_time >= 5.0:
@@ -229,16 +261,24 @@ class BaselineCalibrator:
         # Compute final statistics for each feature
         total_samples = 0
         for feature_name in CALIBRATED_FEATURES:
-            stats = self._feature_stats[feature_name]
+            # For warm-up features, use stats from second half of calibration
+            # This allows rolling-window features to stabilize first
+            if feature_name in WARMUP_FEATURES:
+                stats = self._warmup_feature_stats[feature_name]
+                # Fall back to full stats if warm-up stats are insufficient
+                if stats.sample_count < MIN_CALIBRATION_SAMPLES:
+                    stats = self._feature_stats[feature_name]
+            else:
+                stats = self._feature_stats[feature_name]
             
             # Compute mean and std
-            stats.mean = stats._sum / stats.sample_count
-            stats.std = compute_std(stats._sum, stats._sum_sq, stats.sample_count)
+            mean = stats._sum / stats.sample_count
+            std = compute_std(stats._sum, stats._sum_sq, stats.sample_count)
             
             # Store in baseline
             setattr(self._baseline, feature_name, FeatureStats(
-                mean=stats.mean,
-                std=stats.std,
+                mean=mean,
+                std=std,
                 sample_count=stats.sample_count,
             ))
             
@@ -280,19 +320,25 @@ class BaselineCalibrator:
             # Get baseline statistics
             stats: FeatureStats = getattr(self._baseline, feature_name, None)
             
-            if stats is None or stats.std < STD_EPSILON:
-                # No valid baseline or zero variance - return 0
+            if stats is None:
+                # No valid baseline - return 0
                 normalized[feature_name] = 0.0
             else:
+                # Use the larger of actual std or the minimum floor
+                # This prevents tiny std from causing z-score explosions
+                min_std = MIN_STD_FLOORS.get(feature_name, STD_EPSILON)
+                effective_std = max(stats.std, min_std)
+                
                 # Z-score normalization: z = (x - mean) / std
-                z_score = (raw_value - stats.mean) / stats.std
+                z_score = (raw_value - stats.mean) / effective_std
                 normalized[feature_name] = safe_float(z_score)
         
-        # Temporary: Print normalized values once per second
-        current_time = time.time()
-        if self._is_calibrated and current_time - self._last_normalized_print_time >= 1.0:
-            self._print_normalized_features(features, normalized)
-            self._last_normalized_print_time = current_time
+        # Debug printing disabled for performance
+        # Uncomment below for debugging:
+        # current_time = time.time()
+        # if self._is_calibrated and current_time - self._last_normalized_print_time >= 1.0:
+        #     self._print_normalized_features(features, normalized)
+        #     self._last_normalized_print_time = current_time
         
         return normalized
 

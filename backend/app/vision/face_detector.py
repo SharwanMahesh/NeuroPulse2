@@ -1,7 +1,7 @@
 """
-NeuroPulse Face Detector - Phase 1, 2, 3 & 4A
+NeuroPulse Face Detector - Phase 1, 2, 3, 4A & 4B
 Real-time webcam face landmark detection using MediaPipe Tasks API.
-Integrated with feature extraction, baseline calibration, and cognitive state classification.
+Integrated with feature extraction, baseline calibration, and hybrid ML/rule classification.
 
 Usage:
     python -m app.vision.face_detector
@@ -25,8 +25,9 @@ from mediapipe.tasks.python import vision as mp_vision
 
 from app.features.extractor import FeatureExtractor
 from app.baseline.calibrator import BaselineCalibrator
-from app.classifier.rules import RuleBasedClassifier
+from app.classifier.hybrid_classifier import HybridClassifier
 from app.classifier.state_machine import StateMachine
+from app.recommendations.recommender import AdaptiveRecommender, print_recommendation
 
 
 # Model configuration
@@ -74,9 +75,11 @@ class FaceDetector:
         self._fps_counter = FPSCounter()
         self._feature_extractor = FeatureExtractor()
         self._baseline_calibrator = BaselineCalibrator(calibration_duration=calibration_duration)
-        self._classifier = RuleBasedClassifier()
+        self._classifier: Optional[HybridClassifier] = None  # Initialized after calibration
         self._state_machine = StateMachine(initial_state="NORMAL", confirmation_frames=5)
+        self._recommender: Optional[AdaptiveRecommender] = None  # Initialized after calibration
         self._running = False
+        self._last_source: str = ""  # Track ML vs RULE for state change logging
         
         # Set up state change callback
         self._state_machine.set_on_state_change(self._on_state_change)
@@ -84,7 +87,7 @@ class FaceDetector:
     def _on_state_change(self, old_state: str, new_state: str) -> None:
         """Callback for state changes."""
         print(f"\n{'='*50}")
-        print(f"STATE CHANGE: {old_state} -> {new_state}")
+        print(f"STATE CHANGE: {old_state} -> {new_state} (source: {self._last_source})")
         print(f"{'='*50}\n")
 
     def _ensure_model(self) -> bool:
@@ -109,18 +112,22 @@ class FaceDetector:
             return False
 
         try:
-            base_options = mp_tasks.BaseOptions(model_asset_path=str(MODEL_PATH))
+            base_options = mp_tasks.BaseOptions(
+                model_asset_path=str(MODEL_PATH),
+                delegate=mp_tasks.BaseOptions.Delegate.CPU,  # Explicit CPU (GPU not widely supported)
+            )
             options = mp_vision.FaceLandmarkerOptions(
                 base_options=base_options,
-                running_mode=mp_vision.RunningMode.IMAGE,
+                running_mode=mp_vision.RunningMode.VIDEO,  # VIDEO mode for faster tracking
                 num_faces=1,
-                min_face_detection_confidence=0.5,
-                min_face_presence_confidence=0.5,
-                min_tracking_confidence=0.5,
+                min_face_detection_confidence=0.3,  # Lower threshold for faster detection
+                min_face_presence_confidence=0.3,
+                min_tracking_confidence=0.3,
                 output_face_blendshapes=False,
                 output_facial_transformation_matrixes=False,
             )
             self._landmarker = mp_vision.FaceLandmarker.create_from_options(options)
+            print(f"Face landmarker initialized (VIDEO mode, 480x360)")
             return True
         except Exception as e:
             print(f"ERROR: Failed to initialize FaceLandmarker: {e}", file=sys.stderr)
@@ -131,15 +138,16 @@ class FaceDetector:
         if camera_id is not None:
             self._camera_id = camera_id
 
-        self._cap = cv2.VideoCapture(self._camera_id, cv2.CAP_DSHOW)
+        self._cap = cv2.VideoCapture(self._camera_id)  # Default backend (may be faster than CAP_DSHOW)
         
         if not self._cap.isOpened():
             print(f"ERROR: Cannot open camera {self._camera_id}", file=sys.stderr)
             return False
 
         # Set camera properties for better performance
-        self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-        self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+        self._cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))  # MJPG for faster decode
+        self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, 480)
+        self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 360)
         self._cap.set(cv2.CAP_PROP_FPS, 30)
         self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
@@ -156,9 +164,13 @@ class FaceDetector:
 
         return frame
 
-    def detect_landmarks(self, frame: np.ndarray) -> Optional[list]:
+    def detect_landmarks(self, frame: np.ndarray, timestamp_ms: int) -> Optional[list]:
         """
         Detect face landmarks in a frame.
+        
+        Args:
+            frame: BGR image from camera
+            timestamp_ms: Frame timestamp in milliseconds (must be monotonically increasing)
         
         Returns list of normalized landmarks or None if no face detected.
         """
@@ -170,7 +182,7 @@ class FaceDetector:
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
 
         try:
-            result = self._landmarker.detect(mp_image)
+            result = self._landmarker.detect_for_video(mp_image, timestamp_ms)
             
             if result.face_landmarks:
                 return result.face_landmarks[0]  # First face only
@@ -268,6 +280,9 @@ class FaceDetector:
 
         self._running = True
         window_name = "NeuroPulse - Face Detection"
+        frame_timestamp_ms = 0  # Monotonically increasing timestamp for VIDEO mode
+        frame_count = 0  # For frame skipping
+        last_landmarks = None  # Cache landmarks for skipped frames
         
         # Start calibration if no existing baseline
         if not self._baseline_calibrator.is_calibrated():
@@ -280,8 +295,25 @@ class FaceDetector:
                     print("ERROR: Failed to read frame", file=sys.stderr)
                     break
 
-                # Detect and draw landmarks
-                landmarks = self.detect_landmarks(frame)
+                frame_count += 1
+                
+                # Only run landmark detection every frame during calibration,
+                # or every 2nd frame after calibration (for smoother display)
+                run_detection = True
+                if self._baseline_calibrator.is_calibrated() and frame_count % 2 == 0:
+                    run_detection = False
+                
+                if run_detection:
+                    # Increment timestamp for VIDEO mode (must be monotonically increasing)
+                    frame_timestamp_ms += 33  # ~30 FPS
+                    
+                    # Detect landmarks
+                    landmarks = self.detect_landmarks(frame, frame_timestamp_ms)
+                    if landmarks:
+                        last_landmarks = landmarks
+                else:
+                    landmarks = last_landmarks
+                
                 if landmarks:
                     frame = self.draw_landmarks(frame, landmarks)
                     # Extract features
@@ -291,26 +323,43 @@ class FaceDetector:
                     if self._baseline_calibrator.is_calibrating():
                         self._baseline_calibrator.update(features)
                     elif self._baseline_calibrator.is_calibrated():
+                        # Initialize hybrid classifier after calibration (lazy init)
+                        if self._classifier is None:
+                            print("\nInitializing hybrid ML/Rule classifier...")
+                            self._classifier = HybridClassifier(auto_train=True)
+                            self._recommender = AdaptiveRecommender()
+                            print("Hybrid classifier and recommender ready.\n")
+                        
                         # Normalize features
                         normalized = self._baseline_calibrator.normalize(features)
                         
-                        # Classify cognitive state
-                        raw_state, explanation = self._classifier.classify(normalized)
+                        # Classify cognitive state using hybrid classifier
+                        result = self._classifier.classify(normalized)
+                        raw_state = result.state
+                        self._last_source = result.source
                         
                         # Update state machine (handles hysteresis)
                         confirmed_state = self._state_machine.update(raw_state)
                         
-                        # DEBUG: Show z-scores every 2 seconds to detect drift
-                        if int(time.time()) % 2 == 0 and not hasattr(self, '_last_debug_sec'):
-                            self._last_debug_sec = 0
+                        # Process recommendation (Phase 5)
+                        if self._recommender is not None:
+                            rec_result = self._recommender.update(
+                                state=confirmed_state,
+                                confidence=result.confidence,
+                            )
+                            if rec_result.should_display:
+                                print_recommendation(rec_result)
+                        
+                        # DEBUG: Show classification info every 2 seconds
                         current_sec = int(time.time())
-                        if not hasattr(self, '_last_debug_sec') or current_sec != self._last_debug_sec:
-                            if current_sec % 2 == 0:
-                                print(f"Z-SCORES | EAR:{normalized.get('ear_avg', 0):+.2f} "
-                                      f"Blink:{normalized.get('blink_rate', 0):+.2f} "
-                                      f"Gaze:{normalized.get('gaze_stability', 0):+.2f} "
-                                      f"Motion:{normalized.get('motion_energy', 0):+.2f} "
-                                      f"| Raw:{raw_state} Confirmed:{confirmed_state}")
+                        if not hasattr(self, '_last_debug_sec'):
+                            self._last_debug_sec = 0
+                        if current_sec != self._last_debug_sec and current_sec % 2 == 0:
+                            print(f"{result.source} | {result.state} ({result.confidence:.1%}) | "
+                                  f"EAR:{normalized.get('ear_avg', 0):+.2f} "
+                                  f"Blink:{normalized.get('blink_rate', 0):+.2f} "
+                                  f"Gaze:{normalized.get('gaze_stability', 0):+.2f} "
+                                  f"Motion:{normalized.get('motion_energy', 0):+.2f}")
                             self._last_debug_sec = current_sec
                         
                         # Draw state on frame
@@ -320,8 +369,11 @@ class FaceDetector:
                 fps = self._fps_counter.tick()
                 frame = self._draw_fps(frame, fps)
 
+                # Upscale frame for better visibility
+                display_frame = cv2.resize(frame, (720, 540), interpolation=cv2.INTER_LINEAR)
+                
                 # Display
-                cv2.imshow(window_name, frame)
+                cv2.imshow(window_name, display_frame)
 
                 # Handle input
                 key = cv2.waitKey(1) & 0xFF
